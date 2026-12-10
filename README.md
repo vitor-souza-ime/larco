@@ -1,4 +1,4 @@
-# LARCO — public release 0
+# LARCO
 
 **Localization Ambiguity Recovery via Common-Motion Optimization**
 
