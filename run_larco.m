@@ -1,8 +1,17 @@
-function run_larco(nSeeds)
-% LARCO v0.5 | confirmatory/stress benchmark | base MATLAB, single source
-% run_larco(3): 477 missions; run_larco(60): 9540 missions.
-% No previous files or toolboxes required. Algorithm defaults frozen at v0.4.
+function run_larco(nSeeds,folder)
+% LARCO v0 | Reproducible conference benchmark | single MATLAB file
+% run_larco(60) : 9540 missions + all figures + verified final ZIP.
+% run_larco(3) : 477-mission smoke test (not additional evidence).
+% run_larco('figures',folder) : recreate figures from existing results.
+% run_larco('figures') : use latest completed results directory.
+% No additional MATLAB toolboxes or scripts are required.
 if nargin==0, nSeeds=60; end
+if nargin<2, folder=[]; end
+if ischar(nSeeds)||(isstring(nSeeds)&&isscalar(nSeeds))
+    assert(strcmpi(char(nSeeds),'figures'),'Use run_larco(60) or run_larco(''figures'',folder).');
+    recoverFigures(folder);
+    return;
+end
 validateattributes(nSeeds,{'numeric'},{'scalar','integer','positive','<=',300});
 C.cell=.75; C.radius=.23; C.margin=.045; C.range=3; C.H=6; C.N=100;
 C.A=[0 -1;1 0;0 1;-1 0]; C.weight=3; C.recoveryWeight=3; C.scanSD=.035;
@@ -11,7 +20,7 @@ C.goalTol=.25; C.matchAngles=C.angles(1:3:end); C.encScale=1;
 methods={'MAP','Robust_Wait','Robust_Active','Recovery_Progress','LARCO'};
 families={'Corridors','Shelves','Rooms'}; conditions={'nominal','blackout'};
 [Q,mainConditions]=design(C,methods);
-root=['LARCO_v05_' datestr(now,'yyyymmdd_HHMMSSFFF')]; mkdir(root);
+root=['LARCO_v0_' datestr(now,'yyyymmdd_HHMMSSFFF')]; mkdir(root);
 copyfile([mfilename('fullpath') '.m'],fullfile(root,'run_larco.m'));
 assert(norm(integrateDrive([0 0 0],[1 1],1,1,1)-[1 0 0])<1e-10);
 assert(abs(ray([0 0 0],[1 0],.25,3,0)-.75)<1e-10);
@@ -97,55 +106,168 @@ Sensitivity=sensitivityPairs(D,Q);
 writetable(Sensitivity,fullfile(root,'sensitivity_pairs.csv'));
 disp(Summary(strcmp(Summary.Experiment,'main'),:)); disp(Paired(Paired.Primary,:));
 save(fullfile(root,'experiment.mat'),'D','Summary','FamilySummary','Paired','Sensitivity','C','Q','examples','methods','families','conditions','mainConditions');
-archive=[root '_complete.zip']; archiveResults(root,archive);
-fprintf('Numerical backup: %s\n',archive);
-out=fullfile(root,'figures'); mkdir(out); failed=0;
-fid=fopen(fullfile(root,'generation_log.txt'),'w'); assert(fid>0);
-manifest=cell(6,4); expected={};
+required=validateNumerical(root,D);
+archiveResults(root,[root '_numeric.zip'],required);
+fprintf('NUMERIC BACKUP READY: %s_numeric.zip\n',root);
+finishFigures(root,[root '_complete.zip'],C,Summary,examples,methods,families,conditions,mainConditions,required);
+end
+
+
+function recoverFigures(folder)
+% Reuse only actual saved MATLAB data, without rerunning missions.
+if isempty(folder)
+    d=dir('LARCO_v0*'); d=d([d.isdir]);
+    keep=arrayfun(@(q)isfile(fullfile(q.name,'experiment.mat'))&& ...
+        isfile(fullfile(q.name,'metrics.csv')),d);
+    d=d(keep); assert(~isempty(d),'No completed simulation directory found. Extract the numerical ZIP first.');
+    [~,i]=max([d.datenum]); folder=d(i).name;
+end
+folder=char(folder); assert(isfolder(folder),'Results directory does not exist: %s',folder);
+% Preserve original simulation source, if it differs from this public file.
+current=[mfilename('fullpath') '.m']; target=fullfile(folder,'run_larco.m');
+assert(isfile(target),'Original simulation source missing.');
+if ~strcmp(fileread(current),fileread(target))
+    original=fullfile(folder,'simulation_source_original.txt');
+    if ~isfile(original), copyfile(target,original); end
+    copyfile(current,target,'f');
+end
+A=load(fullfile(folder,'experiment.mat'),'D','C','Summary','examples','methods','families','conditions','mainConditions');
+required=validateNumerical(folder,A.D);
+if isfile(fullfile(folder,'simulation_source_original.txt'))
+    required{end+1}='simulation_source_original.txt';
+end
+[parent,~,~]=fileparts(folder); if isempty(parent), parent=pwd; end
+archive=fullfile(parent,['LARCO_v0_reproduced_' datestr(now,'yyyymmdd_HHMMSSFFF') '_complete.zip']);
+fprintf('RENDER ONLY: %d saved missions; no simulations repeated.\n',height(A.D));
+finishFigures(folder,archive,A.C,A.Summary,A.examples,A.methods,A.families,A.conditions,A.mainConditions,required);
+end
+
+
+function required=validateNumerical(root,D)
+% Check all expected numerical file names before making either archive.
+required={'run_larco.m','experiment.mat','metrics.csv','summary.csv', ...
+    'summary_by_family.csv','paired_tests.csv','sensitivity_pairs.csv','design.csv','map_manifest.csv'};
+M=readtable(fullfile(root,'map_manifest.csv'));
+assert(height(D)==53*height(M),'Incomplete 53-configuration benchmark.');
+assert(height(unique(D(:,{'Family','Seed','Condition','Method'})))==height(D),'Duplicate mission keys.');
+for i=1:height(M)
+    tag=sprintf('%d_%03d',M.Family(i),M.Seed(i));
+    required=[required {['map_' tag '.csv'],['poses_' tag '.csv'], ...
+        ['availability_' tag '.csv'],['metrics_' tag '.csv']}]; %#ok<AGROW>
+end
+for i=1:height(D)
+    tag=sprintf('%d_%03d',D.Family(i),D.Seed(i));
+    required{end+1}=sprintf('trace_%s_%s_%s.csv',tag,D.Condition{i},D.Method{i}); %#ok<AGROW>
+end
+q=dir(root); q=q(~[q.isdir] & [q.bytes]>0);
+assert(all(ismember(required,{q.name})),'Some numerical files are missing or empty.');
+fprintf('NUMERICAL FILE CHECK: %d missions, %d maps.\n',height(D),height(M));
+end
+
+
+function finishFigures(root,archive,C,Summary,examples,methods,families,conditions,mainConditions,required)
+% The final archive is never created before all graphical checks pass.
+% Each operation is independent; failure of one does not skip the others.
+out=fullfile(root,'figures'); if ~isfolder(out), mkdir(out); end
+fid=fopen(fullfile(root,'generation_log.txt'),'w'); assert(fid>0,'Cannot create graphics log.');
+logGuard=onCleanup(@() fclose(fid));
+failed=0; expected={}; manifest=cell(6,4);
 for f=1:3
- for c=1:2
-  B=examples{f,c}; name=[families{f} '_' conditions{c}]; L=B.E{5}.log;
-  t=find(L.RecoveryAction>0,1); if isempty(t), t=min(4,height(L)); end
-  manifest(2*(f-1)+c,:)={families{f},conditions{c},B.seed,L.Step(t)};
-  expected=[expected {[name '_3d.png'],[name '_entropy.svg']}];
-  try
-   [V,F,RGB]=scene(B,C,t); rasterScene(V,F,RGB,fullfile(out,[name '_3d.png']));
-   chartSVG(B,methods,fullfile(out,[name '_entropy.svg']));
-   fprintf(fid,'OK %s\n',name);
-  catch ME, failed=failed+1; fprintf(fid,'FAIL %s: %s\n',name,ME.message); end
- end
+    for c=1:2
+        B=examples{f,c}; name=[families{f} '_' conditions{c}]; L=B.E{5}.log;
+        t=snapshot(B);
+        manifest(2*(f-1)+c,:)={families{f},conditions{c},B.seed,L.Step(t)};
+        a=[name '_3d.png']; b=[name '_entropy.svg']; expected=[expected {a,b}]; %#ok<AGROW>
+        failed=failed+graphicJob(out,a,@(p) drawScene(B,C,t,p),fid);
+        failed=failed+graphicJob(out,b,@(p) chartSVG(B,methods,p),fid);
+    end
 end
-[~,f]=max(cellfun(@(b)b.priority,examples(:,2))); B=examples{f,2}; L=B.E{5}.log;
-t=find(L.RecoveryAction>0,1); if isempty(t), t=min(4,height(L)); end
-try
- benchmarkSVG(Summary,methods,fullfile(out,'benchmark.svg'));
- [V,F,RGB]=robotMesh([],[],[],[0 0],0,C.radius);
- rasterScene(V,F,RGB,fullfile(out,'robot_model.png'));
- [V,F,RGB]=scene(B,C,t); focus=C.cell*[L.TrueX(t) L.TrueY(t) 0];
- rasterScene(V,F,RGB,fullfile(out,'robot_in_environment.png'),1200,900,focus,3);
- animationGIF(B,C,fullfile(out,'navigation.gif'));
-catch ME, failed=failed+1; fprintf(fid,'FAIL additional graphics: %s\n',ME.message); end
-writetable(cell2table(manifest,'VariableNames',{'Family','Condition','Seed','SnapshotStep'}),fullfile(out,'render_manifest.csv'));
-expected=[expected {'benchmark.svg','robot_model.png','robot_in_environment.png','navigation.gif','render_manifest.csv'}];
-for k=1:numel(expected)
- file=fullfile(out,expected{k}); q=dir(file); ok=~isempty(q)&&q.bytes>0;
- if ok&&endsWith(file,'.png'), try, imread(file); catch, ok=false; end; end
- if ok&&endsWith(file,'.gif'), try, ok=numel(imfinfo(file))>=2; catch, ok=false; end; end
- if ~ok, failed=failed+1; fprintf(fid,'MISSING/INVALID %s\n',file); end
+[~,f]=max(cellfun(@(b)b.priority,examples(:,2))); B=examples{f,2}; L=B.E{5}.log; t=snapshot(B);
+extra={'benchmark.svg','robot_model.png','robot_in_environment.png','navigation.gif', ...
+    'stress_success.svg','sensitivity_success.svg','recovery_paths.svg','robustness_success.svg'};
+jobs={@(p)benchmarkSVG(Summary,methods,p),@(p)drawRobot(C,p), ...
+    @(p)drawCloseup(B,C,t,p),@(p)animationGIF(B,C,p), ...
+    @(p)stressSVG(Summary,mainConditions,p),@(p)sensitivitySVG(Summary,p), ...
+    @(p)recoveryPathsSVG(B,C,p),@(p)robustnessSVG(Summary,mainConditions,p)};
+for j=1:numel(extra)
+    failed=failed+graphicJob(out,extra{j},jobs{j},fid);
 end
+expected=[expected extra];
+writetable(cell2table(manifest,'VariableNames',{'Family','Condition','Seed','SnapshotStep'}), ...
+    fullfile(out,'render_manifest.csv'));
+% Record the precise map and snapshot used by the additional case figures.
+casefiles={'robot_in_environment.png';'navigation.gif';'recovery_paths.svg'};
+writetable(table(casefiles,repmat(families(f),3,1),repmat({'blackout'},3,1), ...
+    repmat(B.seed,3,1),[L.Step(t);NaN;NaN], ...
+    'VariableNames',{'Artifact','Family','Condition','Seed','SnapshotStep'}), ...
+    fullfile(out,'case_manifest.csv'));
+% Validate again after *all* figures, including stress and sensitivity.
+for j=1:numel(expected)
+    try, validateGraphic(fullfile(out,expected{j}));
+    catch ME, failed=failed+1; fprintf(fid,'FINAL CHECK FAILED %s: %s\n',expected{j},ME.message); end
+end
+fprintf(fid,'Graphics expected: %d\nFailures: %d\n',numel(expected),failed);
+clear logGuard; % flush and close before compression
+if failed>0
+    error('LARCO:GraphicsIncomplete','Graphics incomplete (%d failures). Numerical data preserved. See %s; rerun run_larco(''figures'',folder).',failed,fullfile(root,'generation_log.txt'));
+end
+expected=[expected {'render_manifest.csv','case_manifest.csv'}];
+for j=1:numel(expected), required{end+1}=fullfile('figures',expected{j}); end
+required{end+1}='generation_log.txt';
+fprintf('GRAPHICS READY: 20 validated figures/animation. Packing final ZIP.\n');
+archiveResults(root,archive,required);
+fprintf('DONE: %s | graphics failures: 0\n',archive);
+% Interactive view is optional in practice; it cannot compromise the archive.
 try
- stressSVG(Summary,mainConditions,fullfile(out,'stress_success.svg'));
- sensitivitySVG(Summary,fullfile(out,'sensitivity_success.svg'));
-catch ME, failed=failed+1; fprintf(fid,'FAIL stress charts: %s\n',ME.message); end
-fprintf(fid,'Failures: %d\n',failed); fclose(fid); archiveResults(root,archive);
-fprintf('DONE: %s | graphics failures: %d\n',archive,failed);
-% Interactive 3D after archive; no exportgraphics or vector renderer.
+    [V,F,RGB]=scene(B,C,t); figure('Color','w','Name','LARCO 3D');
+    patch('Vertices',V,'Faces',F,'FaceVertexCData',RGB,'FaceColor','flat','EdgeColor','none');
+    axis equal; axis tight; view(38,60); grid on; xlabel('x (m)'); ylabel('y (m)'); zlabel('z (m)');
+    title(sprintf('LARCO | %s | blackout | step %d',families{f},L.Step(t))); rotate3d on; drawnow;
+catch ME, warning('Display failed; verified ZIP saved: %s',ME.message); end
+end
+
+
+function t=snapshot(B)
+L=B.E{5}.log; t=find(L.RecoveryAction>0,1); if isempty(t), t=min(4,height(L)); end
+end
+
+function drawScene(B,C,t,p)
+[V,F,R]=scene(B,C,t); rasterScene(V,F,R,p);
+end
+
+function drawRobot(C,p)
+[V,F,R]=robotMesh([],[],[],[0 0],0,C.radius); rasterScene(V,F,R,p);
+end
+
+function drawCloseup(B,C,t,p)
+L=B.E{5}.log; [V,F,R]=scene(B,C,t); focus=C.cell*[L.TrueX(t) L.TrueY(t) 0];
+rasterScene(V,F,R,p,1200,900,focus,3);
+end
+
+function fail=graphicJob(out,name,job,fid)
+file=fullfile(out,name); fail=0; fprintf('Rendering %s ...\n',name);
 try
- [V,F,RGB]=scene(B,C,t); figure('Color','w','Name','LARCO 3D');
- patch('Vertices',V,'Faces',F,'FaceVertexCData',RGB,'FaceColor','flat','EdgeColor','none');
- axis equal; axis tight; view(38,60); grid on; xlabel('x (m)'); ylabel('y (m)'); zlabel('z (m)');
- title(sprintf('LARCO | %s | blackout | step %d',families{f},L.Step(t))); rotate3d on; drawnow;
-catch ME, warning('Display failed; ZIP saved: %s',ME.message); end
+    % Do not accidentally validate a stale artifact from a previous attempt.
+    removeFile(file); job(file); validateGraphic(file);
+    fprintf(fid,'OK %s\n',name); fprintf('OK %s\n',name);
+catch ME
+    fail=1; fprintf(fid,'FAIL %s: %s\n',name,ME.message);
+    fprintf(2,'FAIL %s: %s\n',name,ME.message);
+end
+end
+
+function validateGraphic(file)
+q=dir(file); assert(numel(q)==1 && q.bytes>0,'Missing or empty file: %s',file);
+[~,~,ext]=fileparts(file);
+switch lower(ext)
+    case '.png'
+        I=imread(file); assert(size(I,1)>0 && size(I,2)>0 && min(I(:))<max(I(:)),'Invalid or blank PNG.');
+    case '.gif'
+        a=imfinfo(file); assert(numel(a)>=2,'GIF has fewer than two frames.');
+        for k=1:numel(a), I=imread(file,k); assert(~isempty(I),'Invalid GIF frame.'); end
+    case '.svg'
+        t=strtrim(fileread(file)); assert(startsWith(t,'<svg ')&&endsWith(t,'</svg>'),'Incomplete SVG document.');
+end
 end
 
 
@@ -196,7 +318,7 @@ h=0; for v=double(M(:))', h=mod(131*h+v+1,1000000007); end
 end
 
 function h=historicalHashes()
-% Fingerprints of 180 maps from actual v0.4 MATLAB archive, not test inputs.
+% Frozen exclusion fingerprints: 180 development maps, not evaluation inputs.
 h=[307654073 814484034 762827458 309627682 333815297 760327539 309148611 208138388 ...
 171892554 437011241 261213528 82497643 99027578 341140170 886839794 173666591 ...
 118013168 740752451 602181343 317860763 434045167 42722574 860718780 198164108 ...
@@ -323,14 +445,14 @@ end
 
 function stressSVG(S,names,file)
 f=fopen(file,'w'); assert(f>0); guard=onCleanup(@() fclose(f)); %#ok<NASGU>
-svgStart(f,'Success under sensor and odometry stress');
+fprintf(f,'<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="520" viewBox="0 0 1040 520" font-family="Arial,sans-serif" font-size="14"><rect width="1040" height="520" fill="white"/><text x="20" y="35" font-size="21">Success under sensor and odometry stress</text>');
 for j=1:numel(names)
  y=65+48*(j-1); a=S(strcmp(S.Condition,names{j}) & strcmp(S.Method,'LARCO'),:);
  b=S(strcmp(S.Condition,names{j}) & strcmp(S.Method,'Recovery_Progress'),:);
  fprintf(f,'<text x="15" y="%d">%s</text>',y+13,strrep(names{j},'_',' '));
  svgBars(f,y,100*a.SuccessRate,100*b.SuccessRate);
 end
-fprintf(f,'<text x="220" y="465" fill="#1658d6">LARCO</text><text x="420" y="465" fill="#008b8b">Recovery Progress</text></svg>');
+fprintf(f,'<text x="220" y="495" fill="#1658d6">LARCO</text><text x="420" y="495" fill="#008b8b">Recovery Progress</text></svg>');
 end
 
 function sensitivitySVG(S,file)
@@ -667,14 +789,17 @@ for j=1:size(F,1)
     if any(a>b), continue; end
     den=(p(2,2)-p(3,2))*(p(1,1)-p(3,1))+(p(3,1)-p(2,1))*(p(1,2)-p(3,2));
     if abs(den)<1e-10, continue; end
-    [X,Y]=meshgrid(a(1):b(1),a(2):b(2));
+    for row=a(2):128:b(2)
+    last=min(row+127,b(2));
+    [X,Y]=meshgrid(a(1):b(1),row:last);
     w1=((p(2,2)-p(3,2))*(X-p(3,1))+(p(3,1)-p(2,1))*(Y-p(3,2)))/den;
     w2=((p(3,2)-p(1,2))*(X-p(3,1))+(p(1,1)-p(3,1))*(Y-p(3,2)))/den;
     w3=1-w1-w2; depth=w1*d(1)+w2*d(2)+w3*d(3);
-    old=Z(a(2):b(2),a(1):b(1)); mask=w1>=-1e-8 & w2>=-1e-8 & w3>=-1e-8 & depth>old;
-    old(mask)=depth(mask); Z(a(2):b(2),a(1):b(1))=old;
+    old=Z(row:last,a(1):b(1)); mask=w1>=-1e-8 & w2>=-1e-8 & w3>=-1e-8 & depth>old;
+    old(mask)=depth(mask); Z(row:last,a(1):b(1))=old;
     for k=1:3
-        tile=I(a(2):b(2),a(1):b(1),k); tile(mask)=uint8(255*R(j,k)); I(a(2):b(2),a(1):b(1),k)=tile;
+        tile=I(row:last,a(1):b(1),k); tile(mask)=uint8(255*R(j,k)); I(row:last,a(1):b(1),k)=tile;
+    end
     end
 end
 if ~isempty(file)
@@ -719,6 +844,55 @@ function svgStart(f,titleText)
 fprintf(f,'<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="480" viewBox="0 0 1040 480" font-family="Arial,sans-serif" font-size="14"><rect width="1040" height="480" fill="white"/><text x="20" y="35" font-size="21" font-weight="bold">%s</text>',titleText);
 end
 
+
+function recoveryPathsSVG(B,C,file)
+% Actual paired trajectories; no replanning or invented points.
+f=fopen(file,'w'); assert(f>0); guard=onCleanup(@() fclose(f)); %#ok<NASGU>
+[ny,nx]=size(B.M); scale=15; W=2*(nx*scale+40)+30; H=ny*scale+140;
+fprintf(f,'<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" font-family="Arial,sans-serif" font-size="13"><rect width="100%%" height="100%%" fill="white"/>',W,H,W,H);
+fprintf(f,'<text x="20" y="24" font-size="18" font-weight="bold">Paired recovery trajectories (seed %d)</text>',B.seed);
+[y,x]=find(B.M); labels={'Recovery Progress','LARCO'}; colors={'#008b8b','#1658d6'};
+for k=1:2
+    ox=20+(k-1)*(nx*scale+55); oy=65;
+    fprintf(f,'<text x="%g" y="49" font-weight="bold" fill="%s">%s</text>',ox,colors{k},labels{k});
+    fprintf(f,'<rect x="%g" y="%g" width="%g" height="%g" fill="#f4f5f6" stroke="#999"/>',ox,oy,nx*scale,ny*scale);
+    for j=1:numel(x)
+        fprintf(f,'<rect x="%g" y="%g" width="%g" height="%g" fill="#8995a1"/>',ox+(x(j)-1)*scale,oy+(ny-y(j))*scale,scale,scale);
+    end
+    L=B.E{k+3}.log; X=ox+(L.TrueX-.5)*scale; Y=oy+(ny+.5-L.TrueY)*scale;
+    fprintf(f,'<polyline fill="none" stroke="%s" stroke-width="2.7" stroke-linejoin="round" points="',colors{k});
+    fprintf(f,'%.2f,%.2f ',[X Y]'); fprintf(f,'"/>');
+    rr=find(L.RecoveryAction>0); for j=rr(:)'
+        fprintf(f,'<circle cx="%.2f" cy="%.2f" r="3.1" fill="#e78a20"/>',X(j),Y(j));
+    end
+    gx=ox+(B.g(1)-.5)*scale; gy=oy+(ny+.5-B.g(2))*scale;
+    fprintf(f,'<circle cx="%.2f" cy="%.2f" r="5" fill="#27934a"/><circle cx="%.2f" cy="%.2f" r="4" fill="#222"/><circle cx="%.2f" cy="%.2f" r="4" fill="white" stroke="%s" stroke-width="2"/>',gx,gy,X(1),Y(1),X(end),Y(end),colors{k});
+    fprintf(f,'<text x="%g" y="%g">Success: %d | decisions: %d | waits: %d</text>',ox,oy+ny*scale+20,B.E{k+3}.success,B.E{k+3}.steps,B.E{k+3}.waits);
+end
+fprintf(f,'<text x="20" y="%g">Black: start | outlined: final | green: goal | orange: recovery | cell: %.2f m</text></svg>',H-16,C.cell);
+end
+
+function robustnessSVG(S,names,file)
+% Main benchmark success rates with actual Wilson 95%% intervals.
+f=fopen(file,'w'); assert(f>0); guard=onCleanup(@() fclose(f)); %#ok<NASGU>
+fprintf(f,'<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="590" viewBox="0 0 1040 590" font-family="Arial,sans-serif" font-size="15"><rect width="1040" height="590" fill="white"/><text x="20" y="30" font-size="21">Mission success with Wilson 95%% intervals</text>');
+labels={'Nominal','Reference blackout','Short blackout','Long blackout','LiDAR noise x2','LiDAR noise x3','Encoder errors x2','Encoder errors x3'};
+for k=0:5
+    x=255+140*k; fprintf(f,'<path d="M %g 60 V 510" stroke="#dddddd"/><text x="%g" y="530" text-anchor="middle">%d</text>',x,x,20*k);
+end
+for j=1:numel(names)
+    y=83+55*(j-1); fprintf(f,'<text x="15" y="%g">%s</text>',y+5,labels{j});
+    for k=1:2
+        m={'Recovery_Progress','LARCO'}; co={'#008b8b','#1658d6'};
+        a=S(strcmp(S.Condition,names{j})&strcmp(S.Method,m{k}),:); assert(height(a)==1);
+        yy=y+18*(k-1); x=255+700*a.SuccessRate; lo=255+700*a.SuccessCI_L; hi=255+700*a.SuccessCI_U;
+        fprintf(f,'<path d="M %.2f %.2f H %.2f M %.2f %.2f v 10 M %.2f %.2f v 10" stroke="%s" stroke-width="2"/><circle cx="%.2f" cy="%.2f" r="4.5" fill="%s"/>',lo,yy,hi,lo,yy-5,hi,yy-5,co{k},x,yy,co{k});
+    end
+end
+fprintf(f,'<text x="605" y="555" text-anchor="middle">Success rate (%%)</text><text x="20" y="575" fill="#008b8b">Recovery Progress</text><text x="215" y="575" fill="#1658d6">LARCO</text></svg>');
+end
+
+
 function p=integrateDrive(p,w,r,b,h)
 v=r*mean(w); om=r*(w(2)-w(1))/b; th=p(3); q=th+om*h;
 if abs(om)<1e-9, p(1:2)=p(1:2)+v*h*[cos(th) sin(th)];
@@ -726,10 +900,18 @@ else, p(1:2)=p(1:2)+v/om*[sin(q)-sin(th) cos(th)-cos(q)]; end
 p(3)=atan2(sin(q),cos(q));
 end
 
-function archiveResults(folder,archive)
+function archiveResults(folder,archive,required)
 parent=fileparts(archive); if isempty(parent), parent=pwd; end
 p=[tempname(parent) '.zip']; c=onCleanup(@() removeFile(p)); %#ok<NASGU>
-zip(p,folder); [ok,msg]=movefile(p,archive,'f'); assert(ok,msg);
+% Use relative entry names with an explicit parent, also for absolute paths.
+[base,leaf,ext]=fileparts(folder); if isempty(base), base=pwd; end
+leaf=[leaf ext]; assert(~isempty(leaf),'Pass a directory without trailing slash.');
+entries=zip(p,leaf,base);
+actual=strrep(string(entries),'\','/');
+want=string(leaf)+"/"+strrep(string(required),'\','/');
+assert(all(ismember(want,actual)),'ZIP is missing required entries.');
+q=dir(p); assert(numel(q)==1 && q.bytes>0,'Empty ZIP.');
+[ok,msg]=movefile(p,archive,'f'); assert(ok,msg);
 end
 
 function removeFile(p)
